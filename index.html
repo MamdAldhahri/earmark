@@ -181,6 +181,13 @@ body.idle footer{display:none}
 .sheet::before{content:"";width:40px;height:5px;border-radius:3px;background:var(--line);justify-self:center}
 .sheet .opt{min-height:52px;font-size:17px}
 #toast{bottom:150px}}
+.plist{display:grid;gap:2px;max-height:52vh;overflow:auto;margin:0 -6px;padding:0 6px}
+.pk{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;align-items:center;padding:8px 4px;border-radius:10px;cursor:pointer}
+.pk input{width:22px;height:22px;accent-color:var(--acc)}
+.pk b{display:block;font-weight:500;overflow-wrap:anywhere}.pk small{display:block;color:var(--mute);font-size:13px}
+.pk:has(input:checked){background:var(--hover)}
+.pbar{display:flex;gap:8px;justify-content:flex-end;position:sticky;bottom:0;background:var(--bg);padding-top:6px}
+.pbar .btn{flex:1}.btn:disabled{opacity:.5}
 @keyframes up{from{transform:translateY(100%)}to{transform:none}}
 @media(prefers-reduced-motion:reduce){#toast,#full,button,.row,.card{transition:none}.sheet{animation:none}}
 </style>
@@ -224,8 +231,10 @@ body.idle footer{display:none}
 </section>
 <div id="modal" hidden></div>
 <div id="toast" hidden role="status"></div>
-<input type="file" id="musicIn" accept="audio/*,.m4a,.m4b,.mp3,.flac,.ogg,.opus,.wav,.aac" multiple hidden>
-<input type="file" id="bookIn" accept="audio/*,.m4a,.m4b,.mp3,.flac,.ogg,.opus,.wav,.aac" multiple hidden>
+<input type="file" id="musicIn" accept="audio/*" multiple hidden>
+<input type="file" id="bookIn" accept="audio/*" multiple hidden>
+<input type="file" id="dirIn" webkitdirectory multiple hidden>
+<input type="file" id="anyIn" multiple hidden>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -286,8 +295,10 @@ async function addFiles(files,isBook){const ids=[];let i=0;
  persist(true);if(files.length>1)toast('Added '+ids.length+' file'+(ids.length==1?'':'s'));return ids}
 function guessTitle(files){if(files.length===1)return parseName(files[0].name).title;const rp=files[0].webkitRelativePath;if(rp&&rp.includes('/'))return rp.split('/').slice(-2)[0];
  let p=files[0].name;for(const f of files)while(!f.name.startsWith(p))p=p.slice(0,-1);p=p.replace(/[\s\d._(\-[]+$/,'').replace(/[\s\-_.]*(chapter|chap|ch|part|pt|track|disc|cd)?[\s\-_.]*$/i,'').trim();return p.length>2?p:parseName(files[0].name).title}
-$('#musicIn').onchange=async e=>{const fs=[...e.target.files];e.target.value='';if(!fs.length)return;const ids=await addFiles(fs,false);S.music.push(...ids);if(pend&&pend.pl){const p=pl(pend.pl);p&&p.ids.push(...ids);pend=null}persist(true);render()};
-$('#bookIn').onchange=async e=>{const fs=[...e.target.files].sort((a,b)=>nat(a.name,b.name));e.target.value='';if(!fs.length)return;
+$('#musicIn').onchange=e=>{const fs=[...e.target.files];e.target.value='';importMusic(fs)};
+const importMusic=async fs=>{if(!fs.length)return;const ids=await addFiles(fs,false);S.music.push(...ids);if(pend&&pend.pl){const p=pl(pend.pl);p&&p.ids.push(...ids);pend=null}persist(true);render()};
+$('#bookIn').onchange=e=>{const fs=[...e.target.files];e.target.value='';importBook(fs)};
+const importBook=async fs=>{fs=fs.slice().sort((a,b)=>nat(a.name,b.name));if(!fs.length)return;
  if(!pend&&view.startsWith('book:')&&book(view.slice(5)))pend={book:view.slice(5)};
  if(pend&&pend.book){const b=book(pend.book);pend=null;if(b){const first=!b.files.length;const ids=await addFiles(fs,true);b.files.push(...ids);b.files.sort((x,y)=>nat((T(x)||{}).name||'',(T(y)||{}).name||''));
   if(first&&ids.length){b.key=hash(fs[0].name+'|'+fs[0].size);const old=LS.get('pos:'+b.key)||(cdb?await cGet(b.key):null);if(old&&old.i<b.files.length&&(old.i>0||old.t>1)){b.pos={i:old.i,t:old.t};b.updated=old.u||Date.now();toast('Found your old spot in this book: '+chapLabel(b,old.i)+' at '+fmt(old.t),6000)}}
@@ -326,7 +337,20 @@ async function playList(list,start){leaveBook();cur.mode='music';base=list.slice
  if(await load(queue[qi],0))go();else{loading=false;render()}}
 const shuf=a=>{for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
 async function playIdx(i){qi=i;if(await load(queue[qi],0))go();else{loading=false;render()}}
-async function playBook(id,part){const b=book(id);if(!b)return;if(!b.files.length){pend={book:id};$('#bookIn').click();return}
+const isAudio=f=>/^audio\//.test(f.type)||/\.(mp3|m4a|m4b|aac|flac|ogg|oga|opus|wav|wma|amr|3gp|mka)$/i.test(f.name);
+let srcKind='music',picked=[];
+function srcMenu(kind){srcKind=kind;modal('<h2>'+(kind==='book'?'Add audiobook files':'Add music')+'</h2><button class="opt" data-act="pickDir"><b>Show all audio, newest first</b><br><small style="color:var(--mute)">Pick a folder (like Download or Music), then tick the files you want</small></button><button class="opt" data-act="pickAny"><b>Browse files, newest first</b><br><small style="color:var(--mute)">Select several files, then review them here sorted by date</small></button><button class="opt" data-act="pickFiles"><b>Use the phone\'s audio picker</b></button><button class="btn ghost" data-act="close">Cancel</button>')}
+const pickedDate=t=>t?new Date(t).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'})+' '+new Date(t).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'';
+const mb=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':Math.max(0.1,b/1e6).toFixed(1)+' MB';
+function showPicked(fs){const have=new Set(Object.values(S.tracks).map(t=>t.name+'|'+t.size));
+ picked=fs.filter(isAudio).sort((a,b)=>(b.lastModified||0)-(a.lastModified||0)).slice(0,3000);
+ if(!picked.length){modal('<h2>No audio found</h2><p style="margin:0;color:var(--mute)">That folder has no audio files. Try another one, like Download, Music or Audiobooks.</p><button class="btn" data-act="pickDir">Pick another folder</button><button class="btn ghost" data-act="close">Close</button>');return}
+ modal('<h2>Pick audio · newest first</h2><p style="margin:0;color:var(--mute);font-size:14px">'+picked.length+' audio file'+(picked.length==1?'':'s')+' found. Tick the ones to add.</p><div class="acts"><button class="btn ghost" data-act="pickAll">Select all</button><button class="btn ghost" data-act="pickNone">Clear</button></div><div class="plist">'+picked.map((f,i)=>{const dup=have.has(f.name+'|'+f.size);return'<label class="pk"><input type="checkbox" data-i="'+i+'"><span><b>'+esc(f.name)+'</b><small>'+esc(pickedDate(f.lastModified))+' · '+mb(f.size)+(dup?' · already in app':'')+'</small></span></label>'}).join('')+'</div><div class="pbar"><button class="btn ghost" data-act="close">Cancel</button><button class="btn" data-act="pickAdd" id="pickAddB" disabled>Add 0</button></div>')}
+document.addEventListener('change',e=>{if(e.target.closest('.plist'))pickCount()});
+function pickCount(){const n=document.querySelectorAll('.plist input:checked').length;const b=$('#pickAddB');if(b){b.textContent='Add '+n;b.disabled=!n}}
+$('#dirIn').onchange=e=>{const fs=[...e.target.files];e.target.value='';showPicked(fs)};
+$('#anyIn').onchange=e=>{const fs=[...e.target.files];e.target.value='';showPicked(fs)};
+async function playBook(id,part){const b=book(id);if(!b)return;if(!b.files.length){pend={book:id};srcMenu('book');return}
  if(cur.mode==='book'&&cur.bookId===id&&part==null){A.paused?go():A.pause();return}
  leaveBook();cur.mode='book';cur.bookId=id;queue=[];qi=-1;
  let i=part??b.pos.i,t=part!=null?0:b.pos.t;if(b.done&&part==null){i=0;t=0}b.done=false;if(i>=b.files.length){i=0;t=0}
@@ -355,9 +379,14 @@ try{const ms=navigator.mediaSession;ms.setActionHandler('play',()=>go());ms.setA
 /* ---------- actions ---------- */
 const ACT={
  close:closeModal, ok:()=>{const f=okCb;closeModal();f&&f()},
- view:id=>setView(id), addMusic:()=>$('#musicIn').click(),
- addToPlFiles:id=>{pend={pl:id};$('#musicIn').click()},
- newBook:()=>ask('New audiobook','',n=>{const b={id:uid(),key:null,title:n,files:[],pos:{i:0,t:0},updated:0,done:false,added:Date.now()};S.books.unshift(b);persist(true);setView('book:'+b.id);setTimeout(()=>toast('Now add the audio files for this book'),300)}), addBookFiles:id=>{closeModal();pend={book:id};$('#bookIn').click()},
+ view:id=>setView(id), addMusic:()=>{pend=null;srcMenu('music')},
+ pickFiles:()=>{closeModal();$(srcKind==='book'?'#bookIn':'#musicIn').click()},
+ pickDir:()=>{$('#dirIn').click()}, pickAny:()=>{$('#anyIn').click()},
+ pickAll:()=>{document.querySelectorAll('.plist input').forEach(c=>c.checked=true);pickCount()},
+ pickNone:()=>{document.querySelectorAll('.plist input').forEach(c=>c.checked=false);pickCount()},
+ pickAdd:()=>{const fs=[...document.querySelectorAll('.plist input:checked')].map(c=>picked[+c.dataset.i]);closeModal();picked=[];if(srcKind==='book')importBook(fs);else importMusic(fs)},
+ addToPlFiles:id=>{pend={pl:id};srcMenu('music')},
+ newBook:()=>ask('New audiobook','',n=>{const b={id:uid(),key:null,title:n,files:[],pos:{i:0,t:0},updated:0,done:false,added:Date.now()};S.books.unshift(b);persist(true);setView('book:'+b.id);setTimeout(()=>toast('Now add the audio files for this book'),300)}), addBookFiles:id=>{pend={book:id};srcMenu('book')},
  toggle:()=>{if(!A.src){if(cur.mode==='book'&&cur.bookId)return playBook(cur.bookId);const b=S.books.slice().sort((x,y)=>(y.last||0)-(x.last||0))[0];if(view.startsWith('book')&&b)return playBook(view.split(':')[1]||b.id);if(S.music.length)return playList(S.music,0);return}A.paused?go():A.pause()},
  next:()=>next(false),prev:()=>prev(),back:()=>{A.currentTime=Math.max(0,A.currentTime-30)},fwd:()=>{A.currentTime=Math.min(A.duration||0,A.currentTime+30)},
  shuffle:()=>{shuffle=!shuffle;LS.set('shuffle',shuffle);if(cur.mode==='music'&&queue.length){const c=queue[qi];if(shuffle){const rest=queue.slice(qi+1);queue=[...queue.slice(0,qi+1),...shuf(rest)]}else{queue=base.slice();qi=Math.max(0,queue.indexOf(c));if(queue[qi]!==c){queue.unshift(c);qi=0}}}toast(shuffle?'Shuffle on':'Shuffle off',1500);render()},
@@ -378,7 +407,7 @@ const ACT={
  newPl:()=>ask('New playlist','',n=>{const p={id:uid(),name:n,ids:[]};S.playlists.push(p);persist(true);setView('pl:'+p.id)}),
  renamePl:id=>{const p=pl(id);p&&ask('Rename playlist',p.name,n=>{p.name=n;persist(true);render()})},
  delPl:id=>{const p=pl(id);p&&confirmDo('Delete this playlist?','“'+p.name+'” goes away. The songs stay in your library.','Delete',()=>{S.playlists=S.playlists.filter(x=>x!==p);persist(true);setView('library')})},
- pickSongs:id=>{pend={pl:id};const p=pl(id);modal('<h2>Add songs to '+esc(p.name)+'</h2>'+(S.music.length?S.music.map(t=>'<button class="opt" data-act="addSong" data-id="'+esc(t)+'">'+esc(label(T(t)))+(p.ids.includes(t)?' · added':'')+'</button>').join(''):'<p>Your library is empty.</p>')+'<button class="opt" data-act="addToPlFiles" data-id="'+esc(id)+'">Add new files from this device…</button><button class="btn" data-act="close">Done</button>')},
+ pickSongs:id=>{pend={pl:id};const p=pl(id);modal('<h2>Add songs to '+esc(p.name)+'</h2><p style="margin:0;color:var(--mute);font-size:14px">Newest first</p>'+(S.music.length?S.music.slice().reverse().map(t=>'<button class="opt" data-act="addSong" data-id="'+esc(t)+'">'+esc(label(T(t)))+(p.ids.includes(t)?' · added':'')+'</button>').join(''):'<p>Your library is empty.</p>')+'<button class="opt" data-act="addToPlFiles" data-id="'+esc(id)+'">Add new files from this device…</button><button class="btn" data-act="close">Done</button>')},
  addSong:(t,el)=>{const p=pl(pend.pl);if(!p)return;p.ids.push(t);persist(true);el.textContent=label(T(t))+' · added';render()},
  openBook:id=>setView('book:'+id),
  playBook:id=>playBook(id),
@@ -410,7 +439,7 @@ $('#sleep').addEventListener('change',e=>{const v=e.target.value;sleepCh=v==='ch
 document.addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('drop')});
 document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.body.classList.remove('drop')});
 document.addEventListener('drop',async e=>{e.preventDefault();document.body.classList.remove('drop');const fs=[...e.dataTransfer.files].filter(f=>/^audio\//.test(f.type)||/\.(mp3|m4a|m4b|flac|ogg|opus|wav|aac)$/i.test(f.name));if(!fs.length)return;
- if(view==='books'||view.startsWith('book:')){const dt=new DataTransfer();fs.forEach(f=>dt.items.add(f));if(view.startsWith('book:'))pend={book:view.slice(5)};else pend=null;$('#bookIn').files=dt.files;$('#bookIn').onchange({target:$('#bookIn')})}
+ if(view==='books'||view.startsWith('book:')){pend=view.startsWith('book:')?{book:view.slice(5)}:null;importBook(fs)}
  else{const ids=await addFiles(fs,false);S.music.push(...ids);if(view.startsWith('pl:')){const p=pl(view.slice(3));p&&p.ids.push(...ids)}persist(true);render()}});
 
 /* ---------- render ---------- */
